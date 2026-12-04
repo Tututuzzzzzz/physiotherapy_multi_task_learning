@@ -8,7 +8,10 @@
     "SFR": "SFR - Gập nâng vai phải ra trước (Shoulder Flexion Right)",
     "SAL": "SAL - Dang vai trái sang ngang (Shoulder Abduction Left)",
     "SAR": "SAR - Dang vai phải sang ngang (Shoulder Abduction Right)",
-    "SFE": "SFE - Đan hai tay nâng lên cao (Shoulder Forward Elevation)"
+    "SFE": "SFE - Đan hai tay nâng lên cao (Shoulder Forward Elevation)",
+    "SER": "SER - Duỗi vai, đưa tay phải ra sau",
+    "SIR": "SIR - Xoay vai trong/ngoài, tay phải",
+    "SCR": "SCR - Giơ tay phải chéo (scaption)"
   },
   "errors": {
     "CTK": {

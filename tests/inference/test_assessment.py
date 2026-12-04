@@ -22,7 +22,7 @@ class TestAssess(unittest.TestCase):
     def test_thu_tu_nhan_lay_tu_label_maps(self):
         self.assertEqual(
             TASK_LABELS["exercise"],
-            ("CTK", "ELK", "RTK", "SFL", "SFR", "SAL", "SAR", "SFE"),
+            ("CTK", "ELK", "RTK", "SFL", "SFR", "SAL", "SAR", "SFE", "SER", "SIR", "SCR"),
         )
         self.assertEqual(TASK_LABELS["global_evaluation"][0], "Correct")
         self.assertEqual(TASK_LABELS["error_type"][0], "none")

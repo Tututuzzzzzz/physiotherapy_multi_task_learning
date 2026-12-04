@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import torch
-from torch.utils.data import ConcatDataset, DataLoader
+from torch.utils.data import ConcatDataset, DataLoader, Dataset
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
@@ -24,6 +24,10 @@ from rehab_mtl.datasets.keraal_dataset import KeraalMTLDataset, collate_keraal_m
 from rehab_mtl.datasets.kimore_dataset import KimoreMTLDataset  # noqa: E402
 from rehab_mtl.datasets.label_maps import TASK_MAPPINGS  # noqa: E402
 from rehab_mtl.features.angles import NUM_ANGLES  # noqa: E402
+from rehab_mtl.features.motion_features import (  # noqa: E402
+    MOTION_FEATURE_DIM,
+    transform_kinect_sequence_to_motion_features,
+)
 from rehab_mtl.models.shared_backbone import KeraalSharedBackbone  # noqa: E402
 from rehab_mtl.training.engine import evaluate, fit  # noqa: E402
 
@@ -353,7 +357,52 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Disable 12-angle conversion and use raw 3D coordinates (25x3=75)",
     )
+    parser.add_argument(
+        "--feature-set",
+        choices=("angles", "motion"),
+        default="angles",
+        help=f"angles: {NUM_ANGLES} góc (mặc định) | motion: làm mượt + góc + vận tốc góc + 2 độ cao cổ tay "
+        f"= {MOTION_FEATURE_DIM}",
+    )
+    parser.add_argument("--seed", type=int, default=None, help="Seed cố định để so sánh các lần chạy")
+    parser.add_argument(
+        "--min-epochs",
+        type=int,
+        default=0,
+        help="Chỉ chọn best checkpoint / đếm early stopping từ epoch này (mặc định 0 = như cũ)",
+    )
+    # UI-PRMD (tùy chọn): 4 bài vai, chỉ có nhãn exercise + global_evaluation
+    parser.add_argument("--no-uiprmd", action="store_true", help="Không dùng UI-PRMD")
+    parser.add_argument("--uiprmd-root", type=Path, default=PROJECT_ROOT / "data" / "raw" / "ui_prmd")
+    parser.add_argument("--uiprmd-dir", type=Path, default=PROJECT_ROOT / "data" / "ui_prmd",
+                        help="Thư mục chứa 3 CSV của UI-PRMD")
     return parser
+
+
+class MotionFeatureDataset(Dataset):
+    """Bọc dataset trả về xyz thô [T, 25, 3] -> đặc trưng motion [target_length, MOTION_FEATURE_DIM] (có cache)."""
+
+    def __init__(self, base: Any, target_length: int) -> None:
+        self.base = base
+        self.target_length = target_length
+        self._cache: dict[int, dict[str, Any]] = {}
+
+    def __getattr__(self, name: str) -> Any:  # sample_ids, target_rows... lấy từ dataset gốc
+        if name == "base":
+            raise AttributeError(name)
+        return getattr(self.base, name)
+
+    def __len__(self) -> int:
+        return len(self.base)
+
+    def __getitem__(self, index: int) -> dict[str, Any]:
+        if index not in self._cache:
+            item = dict(self.base[index])
+            feats = transform_kinect_sequence_to_motion_features(item["xyz"].numpy(), self.target_length)
+            item["xyz"] = torch.from_numpy(feats)
+            item["length"] = self.target_length
+            self._cache[index] = item
+        return self._cache[index]
 
 
 def main() -> int:
@@ -413,9 +462,13 @@ def main() -> int:
     print("=" * 70)
 
     # 1. Initialize Datasets
-    use_angles = not args.no_angles
+    if args.seed is not None:
+        torch.manual_seed(args.seed)
+    motion = args.feature_set == "motion"
+    # motion: dataset trả xyz thô, MotionFeatureDataset tính đặc trưng
+    use_angles = not args.no_angles and not motion
     target_length = args.target_length
-    effective_input_dim = 75 if args.no_angles else args.input_dim
+    effective_input_dim = MOTION_FEATURE_DIM if motion else (75 if args.no_angles else args.input_dim)
 
     print("\n--> Loading KERAAL Datasets...")
     keraal_train = KeraalMTLDataset(
@@ -534,6 +587,53 @@ def main() -> int:
         cls_train_datasets.append(irds_train)
         irds_counts = (len(irds_train), len(irds_val), len(irds_test))
 
+    # UI-PRMD: CSV cùng schema IntelliRehabDS, khung xương đã đổi sang 25 khớp Kinect
+    uiprmd: dict[str, Any] = {}
+    # Tự tắt nếu chưa có dữ liệu (cần chạy scripts/ui_prmd/build_uiprmd_manifest.py trước)
+    use_uiprmd = (
+        not args.no_uiprmd
+        and (args.uiprmd_root / "kinect25").is_dir()
+        and all((args.uiprmd_dir / f).is_file() for f in (
+            "uiprmd_manifest.csv", "uiprmd_targets_preview.csv", "uiprmd_subject_split_preview.csv"))
+    )
+    if not use_uiprmd:
+        print("--> UI-PRMD:        DISABLED or not found")
+    else:
+        print("--> Loading UI-PRMD Datasets...")
+        uiprmd = {
+            split: IntelliRehabMTLDataset(
+                args.uiprmd_root,
+                split=split,
+                manifest_path=args.uiprmd_dir / "uiprmd_manifest.csv",
+                targets_path=args.uiprmd_dir / "uiprmd_targets_preview.csv",
+                split_path=args.uiprmd_dir / "uiprmd_subject_split_preview.csv",
+                preload=args.preload,
+                use_angles=use_angles,
+                target_length=target_length,
+            )
+            for split in ("train", "validation", "test")
+        }
+
+    per_dataset_tests: dict[str, Any] = {"KERAAL": keraal_test, "KiMoRe": kimore_test}
+    if use_irds:
+        per_dataset_tests["IRDS"] = irds_test
+    if motion:
+        def _wrap(ds: Any) -> Any:
+            return MotionFeatureDataset(ds, target_length)
+
+        train_parts, val_parts, test_parts = ([_wrap(d) for d in p] for p in (train_parts, val_parts, test_parts))
+        cls_train_datasets = [_wrap(d) for d in cls_train_datasets]
+        uiprmd = {s: _wrap(d) for s, d in uiprmd.items()}
+        per_dataset_tests = {k: _wrap(d) for k, d in per_dataset_tests.items()}
+    if uiprmd:
+        train_parts.append(uiprmd["train"])
+        val_parts.append(uiprmd["validation"])
+        test_parts.append(uiprmd["test"])
+        cls_train_datasets.append(uiprmd["train"])
+        per_dataset_tests["UI-PRMD"] = uiprmd["test"]
+        print(f"    * UI-PRMD: train={len(uiprmd['train'])} val={len(uiprmd['validation'])} "
+              f"test={len(uiprmd['test'])}")
+
     # 2. Concatenate Datasets
     combined_train = ConcatDataset(train_parts)
     combined_val = ConcatDataset(val_parts)
@@ -636,6 +736,7 @@ def main() -> int:
         checkpoint_dir=args.output_dir,
         augment=args.augment,
         early_stopping_patience=args.early_stopping if args.early_stopping > 0 else None,
+        min_epochs=args.min_epochs,
         verbose=True,
     )
 
@@ -678,6 +779,28 @@ def main() -> int:
         print(f"  * Raw EAAQ Score MAE:      {mae * 50.0:.2f} / 50 clinical score")
         print(f"  * Raw EAAQ Score RMSE:     {rmse * 50.0:.2f} / 50 clinical score (N={cnt})")
     print("=" * 65)
+
+    # Đánh giá riêng từng bộ dữ liệu để so sánh giữa các lần train
+    combined_test_results["per_dataset"] = {}
+    print("\nPer-dataset TEST (Macro F1 / Accuracy):")
+    for name, ds in per_dataset_tests.items():
+        if len(ds) == 0:
+            continue
+        res = evaluate(
+            model=model,
+            batches=DataLoader(ds, batch_size=args.batch_size, shuffle=False, collate_fn=collate_keraal_mtl),
+            device=device,
+            task_weights=task_weights,
+        )
+        combined_test_results["per_dataset"][name] = res
+        parts = [
+            f"{t}={res['task_macro_f1'].get(t, 0.0):.3f}/{acc * 100:.1f}%"
+            for t, acc in res.get("task_accuracies", {}).items()
+            if res.get("task_sample_counts", {}).get(t, 0) > 0
+        ]
+        if res.get("task_sample_counts", {}).get("quality", 0) > 0:
+            parts.append(f"quality_MAE={res['task_mae']['quality']:.4f}")
+        print(f"  * {name:8}: " + " | ".join(parts))
 
     test_eval_path = args.output_dir / "test_evaluation.json"
     with test_eval_path.open("w", encoding="utf-8") as f:

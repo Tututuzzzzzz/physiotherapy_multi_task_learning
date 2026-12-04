@@ -170,6 +170,27 @@ uv pip install --python .venv/Scripts/python.exe -e ".[inference]"
   khi đường dẫn thư viện có ký tự như "Đ".
 - Chạy test: `python -m unittest discover -s tests -t .` (sau `pip install -e .`).
 
+## UI-PRMD và các tùy chọn train gộp
+
+`scripts/train_combined_mtl.py` mặc định train KERAAL + KiMoRe + IntelliRehabDS + UI-PRMD
+(11 bài; UI-PRMD thêm SER, SIR, SCR và gộp bài dang vai m07 vào SAR).
+
+- Chuẩn bị UI-PRMD: giải nén dữ liệu Kinect vào `data/raw/ui_prmd`
+  (`Segmented Movements/`, `Incorrect Segmented Movements/`) rồi chạy
+  `python scripts/ui_prmd/build_uiprmd_manifest.py`. Script dựng khung xương bằng forward
+  kinematics, đổi sang 25 khớp Kinect (`data/raw/ui_prmd/kinect25/`), lật người tập tay trái
+  (s07, s10) về bên phải và ghi 3 CSV vào `data/ui_prmd/` (chia theo người 7/2/1).
+  UI-PRMD chỉ có nhãn bài tập và đúng/sai.
+- `--no-uiprmd`: bỏ UI-PRMD (tự tắt nếu chưa có dữ liệu).
+- `--min-epochs N`: chỉ chọn checkpoint tốt nhất và đếm early stopping từ epoch N
+  (khuyến nghị 20; tránh dừng sớm khi các head lỗi chưa học xong).
+- `--seed N`: cố định seed để so sánh các lần chạy.
+- `--feature-set motion` (thử nghiệm): 14 góc + 14 vận tốc góc + 2 độ cao cổ tay (30 chiều).
+  Tốt hơn ở nhận diện bài và đúng/sai nhưng kém hơn ở loại lỗi KERAAL; predictor/backend
+  chưa hỗ trợ checkpoint 30 chiều.
+- Cuối lần train, kết quả test được in và lưu riêng cho từng bộ dữ liệu
+  (`test_evaluation.json` → `per_dataset`).
+
 ## Next implementation steps
 
 1. Review the target preview and finalize label and disagreement rules.

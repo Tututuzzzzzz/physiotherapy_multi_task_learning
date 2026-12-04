@@ -14,6 +14,10 @@ EXERCISE_TO_ID = {
     "SAL": 5,  # Shoulder Abduction Left (Dang vai trái sang ngang - IRDS Gesture 5)
     "SAR": 6,  # Shoulder Abduction Right (Dang vai phải sang ngang - IRDS Gesture 4)
     "SFE": 7,  # Shoulder Forward Elevation (Đan hai tay nâng thẳng lên cao - IRDS Gesture 6)
+    # UI-PRMD (m07 dang vai gộp vào SAR); thêm ở cuối để giữ nguyên ID cũ
+    "SER": 8,  # Shoulder Extension Right (Duỗi vai, đưa tay phải ra sau - UI-PRMD m08)
+    "SIR": 9,  # Shoulder Internal-external Rotation Right (Xoay vai trong/ngoài - UI-PRMD m09)
+    "SCR": 10,  # Shoulder sCaption Right (Giơ tay phải chéo 30° - UI-PRMD m10)
 }
 
 # Ánh xạ mã GestureLabel trong tên file IntelliRehabDS (2..6) sang mã bài tập chuẩn giải phẫu Kinect

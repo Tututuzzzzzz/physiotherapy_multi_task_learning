@@ -10,6 +10,7 @@ from typing import Any
 import torch
 from torch import nn
 
+from rehab_mtl.features.angles import NUM_ANGLES
 from rehab_mtl.training.multitask_loss import masked_multitask_cross_entropy
 
 
@@ -73,8 +74,8 @@ def augment_skeleton_batch(
             time_indices = torch.arange(time_steps, device=device).unsqueeze(0)
             time_mask = (time_indices < lengths.unsqueeze(1)).unsqueeze(-1)
             out = out + noise * time_mask
-            # Giữ góc trong khoảng hợp lệ [0, pi]
-            out = torch.clamp(out, min=0.0, max=float(math.pi))
+            # Giữ góc trong khoảng hợp lệ [0, pi]; chỉ kẹp cột góc (cột vận tốc / cổ tay của bộ motion có giá trị âm)
+            out[..., :NUM_ANGLES] = out[..., :NUM_ANGLES].clamp(min=0.0, max=float(math.pi))
         return out
 
     # [GIỮ NGUYÊN]: Xử lý cho chuỗi tọa độ 3D cũ [batch, time, joints, 3]
@@ -207,6 +208,7 @@ def fit(
     best_model_filename: str = "best_model.pt",
     augment: bool = True,
     early_stopping_patience: int | None = None,  # [BỔ SUNG MỚI]: Dừng huấn luyện sớm nếu val loss không cải thiện sau N epochs
+    min_epochs: int = 0,  # Trước epoch này không chọn best / không đếm early stopping
     verbose: bool = True,
 ) -> list[dict[str, Any]]:
     """Run the epoch loop and return train/validation metrics for each epoch.
@@ -259,7 +261,9 @@ def fit(
         )
 
         val_loss = validation_metrics["loss"]
-        is_best = val_loss < best_val_loss
+        # Bỏ qua các epoch đầu: loss gộp có thể thấp sớm khi các head khó chưa học xong
+        warm = epoch_index < min(min_epochs, epochs)
+        is_best = not warm and val_loss < best_val_loss
 
         if is_best:
             best_val_loss = val_loss
@@ -267,7 +271,7 @@ def fit(
             epochs_no_improve = 0  # Reset bộ đếm khi tìm thấy checkpoint tốt hơn
             if save_dir is not None:
                 torch.save(model.state_dict(), save_dir / best_model_filename)
-        else:
+        elif not warm:
             epochs_no_improve += 1
 
         lr_before_step = current_lr
@@ -392,7 +396,8 @@ def evaluate(
                         else target_ids.get("quality")
                     )
                     if q_targets is not None:
-                        preds = task_logits.squeeze(-1).detach().cpu()
+                        # reshape thay vì squeeze: batch 1 mẫu sẽ bị squeeze thành tensor 0 chiều
+                        preds = task_logits.reshape(-1).detach().cpu()
                         targs = q_targets.detach().cpu()
                         masks = target_masks["quality"].detach().cpu()
                         all_preds.setdefault("quality", []).append(preds)
